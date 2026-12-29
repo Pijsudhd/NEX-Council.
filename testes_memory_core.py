@@ -259,7 +259,40 @@ for arq in ("teste_lista.json", "teste_lista.db"):
 print("Teste 16 OK: importacao valida confianca, evidencias, vigencia"
       " e consistencia de oficiais")
 
+# Teste 17: importacao recusa fato oficial com evidencias=[""]
+core.exportar_json(JSON)
+dados_vazio = _json.load(open(JSON, encoding="utf-8"))
+for r in dados_vazio["registros"]:
+    if r["categoria"] == "fato" and r["estado"] == "oficial":
+        r["evidencias"] = [""]
+_json.dump(dados_vazio, open("teste_vazio.json", "w", encoding="utf-8"))
+if os.path.exists("teste_vazio.db"):
+    os.remove("teste_vazio.db")
+try:
+    MemoryCore.importar_json("teste_vazio.json", "teste_vazio.db")
+    raise AssertionError("fato oficial com evidencia vazia deveria recusar")
+except ValueError:
+    pass
+for arq in ("teste_vazio.json", "teste_vazio.db"):
+    if os.path.exists(arq):
+        os.remove(arq)
+print("Teste 17 OK: fato oficial com evidencias=[''] recusado na importacao")
+
+# Teste 18: confianca validada ja na criacao
+for invalida in (1.5, -0.1, "alta", True):
+    try:
+        core.criar(f"Confianca invalida {invalida}", "opiniao", "ia",
+                    confianca=invalida)
+        raise AssertionError(f"confianca {invalida!r} deveria recusar")
+    except ValueError:
+        pass
+for valida in (None, 0, 0.5, 1):
+    rv = core.criar(f"Confianca valida {valida}", "opiniao", "ia",
+                    confianca=valida)
+    assert rv["confianca"] == valida
+print("Teste 18 OK: confianca validada na criacao (None ou 0..1, sem bool)")
+
 print(f"\n{ok}/5 principais + 2 extras + 4 revisao + 5 estatica + 2 finais"
-      " aprovados. Memory Core 0.1 pronto pra ultima revisao!")
+      " + 2 ultimos aprovados. Memory Core 0.1 APROVADO!")
 core.fechar()
 core2.fechar()

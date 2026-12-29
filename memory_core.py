@@ -141,6 +141,11 @@ class MemoryCore:
             raise ValueError(f"categoria invalida: {categoria}")
         if origem not in ORIGENS:
             raise ValueError(f"origem invalida: {origem}")
+        if confianca is not None and (
+                not isinstance(confianca, (int, float))
+                or isinstance(confianca, bool)
+                or not 0 <= confianca <= 1):
+            raise ValueError("confianca deve ser None ou numero entre 0 e 1")
         chave = _normalizar(texto)
         # Deduplicacao contextual: mesmo texto em categoria/escopo/contexto
         # diferente e afirmacao diferente, nao duplicata.
@@ -346,6 +351,7 @@ class MemoryCore:
                     or not all(isinstance(x, str) for x in ev):
                 raise ValueError(
                     "estrutura invalida: evidencias deve ser lista de textos")
+            ev_validas = len(ev) > 0 and all(x.strip() for x in ev)
             if r["estado"] == "oficial":
                 if not (r["base_promocao"]
                         and str(r["base_promocao"]).strip()):
@@ -356,7 +362,8 @@ class MemoryCore:
                         "inconsistente: categoria nao promovivel como oficial")
                 if r["categoria"] == "fato" and (
                         not (r.get("fonte_ref")
-                             and str(r["fonte_ref"]).strip()) or not ev):
+                             and str(r["fonte_ref"]).strip())
+                        or not ev_validas):
                     raise ValueError(
                         "inconsistente: fato oficial sem procedencia minima")
         campos_ev = {"id", "registro_id", "tipo", "detalhe", "ator", "criado_em"}
