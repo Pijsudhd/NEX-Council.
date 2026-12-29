@@ -185,15 +185,28 @@ print("Teste 14 OK: JSON invalido e versao incompativel recusados")
 
 # --- Ultima revisao: fato com procedencia + validacao completa ---
 # Teste 15: fato sem procedencia minima nao vira oficial
-for kwargs in ({}, {"fonte_ref": "site x"}, {"evidencias": ["print"]}):
-    fx = core.criar(f"Fato incompleto {len(kwargs)}", "fato", "ia", **kwargs)
+# (textos diferentes por cenario: deduplicacao nao pode mascarar o teste)
+cenarios = [
+    ("Fato sem fonte nem evidencia", {}),
+    ("Fato so com fonte, sem evidencia", {"fonte_ref": "site x"}),
+    ("Fato so com evidencia, sem fonte", {"evidencias": ["print"]}),
+    ("Fato com evidencia malformada texto",
+     {"fonte_ref": "site x", "evidencias": "texto qualquer"}),
+    ("Fato com evidencia malformada numero",
+     {"fonte_ref": "site x", "evidencias": [123]}),
+]
+ids = set()
+for texto, kwargs in cenarios:
+    fx = core.criar(texto, "fato", "ia", **kwargs)
+    ids.add(fx["id"])
     try:
         core.aprovar(fx["id"])
-        raise AssertionError("fato sem procedencia nao deveria promover")
+        raise AssertionError(f"{texto}: nao deveria promover")
     except ValueError:
         pass
-    assert core.obter(fx["id"])["estado"] == "proposto"
-print("Teste 15 OK: fato exige fonte_ref + evidencia registrada")
+    assert core.obter(fx["id"])["estado"] == "proposto", texto
+assert len(ids) == len(cenarios)  # cada cenario e um registro proprio
+print("Teste 15 OK: fato exige fonte_ref + lista de evidencias valida")
 
 # Teste 16: importacao recusa valores invalidos
 core.exportar_json(JSON)
@@ -224,6 +237,23 @@ assert _importa_mutado(lambda d: [r.update(categoria="hipotese")
                                   for r in d["registros"]
                                   if r["estado"] == "oficial"][:1])
 for arq in ("teste_mut.json", "teste_mut.db"):
+    if os.path.exists(arq):
+        os.remove(arq)
+# Evidencias como lista no JSON importam e normalizam pra texto no banco
+import copy as _copy
+dados_lista = _copy.deepcopy(base)
+for r in dados_lista["registros"]:
+    ev = _json.loads(r.get("evidencias") or "[]")
+    r["evidencias"] = ev if (isinstance(ev, list)
+                             and all(isinstance(x, str) for x in ev)) else []
+_json.dump(dados_lista, open("teste_lista.json", "w", encoding="utf-8"))
+if os.path.exists("teste_lista.db"):
+    os.remove("teste_lista.db")
+core_lista = MemoryCore.importar_json("teste_lista.json", "teste_lista.db")
+assert len(core_lista.listar()) == len(core.listar())
+assert all(isinstance(r["evidencias"], str) for r in core_lista.listar())
+core_lista.fechar()
+for arq in ("teste_lista.json", "teste_lista.db"):
     if os.path.exists(arq):
         os.remove(arq)
 print("Teste 16 OK: importacao valida confianca, evidencias, vigencia"

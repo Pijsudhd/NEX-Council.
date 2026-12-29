@@ -232,8 +232,11 @@ class MemoryCore:
                 evidencias = json.loads(reg["evidencias"] or "[]")
             except (ValueError, TypeError):
                 evidencias = []
+            evidencias_validas = (
+                isinstance(evidencias, list) and len(evidencias) > 0
+                and all(isinstance(x, str) and x.strip() for x in evidencias))
             if not (reg["fonte_ref"] and str(reg["fonte_ref"]).strip()) \
-                    or not evidencias:
+                    or not evidencias_validas:
                 with self.conn:
                     self._evento(registro_id, "promocao_fato_recusada", ator,
                                  "fato sem fonte_ref/evidencias suficientes")
@@ -383,7 +386,12 @@ class MemoryCore:
                          r["origem"], r["escopo"], r["contexto"], r["estado"],
                          r["vigencia"], r["base_promocao"],
                          r.get("confianca"), r.get("fonte_ref"),
-                         r.get("evidencias", "[]"),
+                         # Normaliza: lista ou texto JSON viram texto JSON
+                         json.dumps(
+                             json.loads(r["evidencias"])
+                             if isinstance(r.get("evidencias"), str)
+                             else r.get("evidencias", []),
+                             ensure_ascii=False),
                          r["criado_em"], r["atualizado_em"]))
                 for e in dados["eventos"]:
                     core.conn.execute(
