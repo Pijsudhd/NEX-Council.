@@ -183,7 +183,53 @@ for arq in ("teste_falho.json", "teste_falho.db", "teste_invalido.json",
         os.remove(arq)
 print("Teste 14 OK: JSON invalido e versao incompativel recusados")
 
-print(f"\n{ok}/5 principais + 2 extras + 4 revisao + 5 revisao estatica"
-      " aprovados. Memory Core 0.1 estabilizado!")
+# --- Ultima revisao: fato com procedencia + validacao completa ---
+# Teste 15: fato sem procedencia minima nao vira oficial
+for kwargs in ({}, {"fonte_ref": "site x"}, {"evidencias": ["print"]}):
+    fx = core.criar(f"Fato incompleto {len(kwargs)}", "fato", "ia", **kwargs)
+    try:
+        core.aprovar(fx["id"])
+        raise AssertionError("fato sem procedencia nao deveria promover")
+    except ValueError:
+        pass
+    assert core.obter(fx["id"])["estado"] == "proposto"
+print("Teste 15 OK: fato exige fonte_ref + evidencia registrada")
+
+# Teste 16: importacao recusa valores invalidos
+core.exportar_json(JSON)
+base = _json.load(open(JSON, encoding="utf-8"))
+
+def _importa_mutado(mutacao):
+    import copy
+    dados = copy.deepcopy(base)
+    mutacao(dados)
+    _json.dump(dados, open("teste_mut.json", "w", encoding="utf-8"))
+    if os.path.exists("teste_mut.db"):
+        os.remove("teste_mut.db")
+    try:
+        MemoryCore.importar_json("teste_mut.json", "teste_mut.db")
+        return False
+    except ValueError:
+        return True
+
+assert _importa_mutado(lambda d: d["registros"][0].update(confianca=1.5))
+assert _importa_mutado(lambda d: d["registros"][0].update(confianca="alta"))
+assert _importa_mutado(lambda d: d["registros"][0].update(evidencias="{quebrado"))
+assert _importa_mutado(lambda d: d["registros"][0].update(evidencias=[123]))
+assert _importa_mutado(lambda d: d["registros"][0].update(vigencia="eterna"))
+assert _importa_mutado(lambda d: [r.update(base_promocao=None)
+                                  for r in d["registros"]
+                                  if r["estado"] == "oficial"])
+assert _importa_mutado(lambda d: [r.update(categoria="hipotese")
+                                  for r in d["registros"]
+                                  if r["estado"] == "oficial"][:1])
+for arq in ("teste_mut.json", "teste_mut.db"):
+    if os.path.exists(arq):
+        os.remove(arq)
+print("Teste 16 OK: importacao valida confianca, evidencias, vigencia"
+      " e consistencia de oficiais")
+
+print(f"\n{ok}/5 principais + 2 extras + 4 revisao + 5 estatica + 2 finais"
+      " aprovados. Memory Core 0.1 pronto pra ultima revisao!")
 core.fechar()
 core2.fechar()

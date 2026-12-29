@@ -222,6 +222,25 @@ class MemoryCore:
                 f"categoria '{reg['categoria']}' nao pode ser promovida a"
                 " oficial; opiniao continua opiniao, hipotese precisa de"
                 " evidencia virando fato, desconhecido precisa classificar")
+        if reg["categoria"] == "fato":
+            # Regra minima de procedencia pra fato virar oficial:
+            # fonte_ref preenchida E pelo menos uma evidencia registrada.
+            # ATENCAO: registrar procedencia NAO e verificar a evidencia.
+            # Quem aprova (Hiro) assume que conferiu a fonte; o sistema
+            # so garante que a procedencia esta registrada e rastreavel.
+            try:
+                evidencias = json.loads(reg["evidencias"] or "[]")
+            except (ValueError, TypeError):
+                evidencias = []
+            if not (reg["fonte_ref"] and str(reg["fonte_ref"]).strip()) \
+                    or not evidencias:
+                with self.conn:
+                    self._evento(registro_id, "promocao_fato_recusada", ator,
+                                 "fato sem fonte_ref/evidencias suficientes")
+                raise ValueError(
+                    "fato so vira oficial com fonte_ref e pelo menos uma"
+                    " evidencia registrada (procedencia registrada nao e"
+                    " evidencia verificada; conferir e papel de quem aprova)")
         if reg["estado"] == "descartado":
             # Descartado nao aprova direto: so volta se o Hiro
             # reintroduzir o assunto (retorno voluntario).
@@ -307,6 +326,36 @@ class MemoryCore:
             if r["categoria"] not in CATEGORIAS or r["origem"] not in ORIGENS \
                     or r["estado"] not in ESTADOS:
                 raise ValueError("estrutura invalida: valor fora do dominio")
+            if r["vigencia"] not in VIGENCIAS:
+                raise ValueError("estrutura invalida: vigencia fora do dominio")
+            conf = r.get("confianca")
+            if conf is not None and (not isinstance(conf, (int, float))
+                                     or isinstance(conf, bool)
+                                     or not 0 <= conf <= 1):
+                raise ValueError("estrutura invalida: confianca fora de 0..1")
+            ev = r.get("evidencias", "[]")
+            if isinstance(ev, str):
+                try:
+                    ev = json.loads(ev)
+                except ValueError:
+                    raise ValueError("estrutura invalida: evidencias nao e JSON")
+            if not isinstance(ev, list) \
+                    or not all(isinstance(x, str) for x in ev):
+                raise ValueError(
+                    "estrutura invalida: evidencias deve ser lista de textos")
+            if r["estado"] == "oficial":
+                if not (r["base_promocao"]
+                        and str(r["base_promocao"]).strip()):
+                    raise ValueError(
+                        "inconsistente: oficial sem base_promocao")
+                if r["categoria"] not in CATEGORIAS_PROMOVIVEIS:
+                    raise ValueError(
+                        "inconsistente: categoria nao promovivel como oficial")
+                if r["categoria"] == "fato" and (
+                        not (r.get("fonte_ref")
+                             and str(r["fonte_ref"]).strip()) or not ev):
+                    raise ValueError(
+                        "inconsistente: fato oficial sem procedencia minima")
         campos_ev = {"id", "registro_id", "tipo", "detalhe", "ator", "criado_em"}
         for e in dados["eventos"]:
             if not isinstance(e, dict) or not campos_ev.issubset(e):
