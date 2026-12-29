@@ -108,7 +108,82 @@ except ValueError:
 assert core.obter(r3["id"])["estado"] == "descartado"
 print("Teste 9 OK: descartado nao aprova direto")
 
-print(f"\n{ok}/5 testes principais + 2 extras + 4 da revisao aprovados."
-      " Memory Core 0.1 revisado vive!")
+# --- Revisao estatica do GPT: 5 testes novos ---
+import json as _json
+
+# Teste 10: retorno apos descarte nasce PROPOSTO (duas etapas)
+assert r4["estado"] == "proposto", r4
+r4 = core.aprovar(r4["id"])  # confirmacao explicita promove
+assert r4["estado"] == "oficial"
+print("Teste 10 OK: retorno apos descarte nasce proposto e aprova depois")
+
+# Teste 11: promocao por categoria (permitidas e proibidas)
+for cat in ("opiniao", "hipotese", "desconhecido"):
+    rx = core.criar(f"Registro de {cat}", cat, "ia")
+    try:
+        core.aprovar(rx["id"])
+        raise AssertionError(f"{cat} nao deveria promover")
+    except ValueError:
+        pass
+    assert core.obter(rx["id"])["estado"] == "proposto"
+rf = core.criar("SQLite vem no Python", "fato", "fonte_externa",
+                confianca=0.95, fonte_ref="docs.python.org",
+                evidencias=["modulo sqlite3 da biblioteca padrao"])
+assert core.aprovar(rf["id"])["estado"] == "oficial"
+print("Teste 11 OK: opiniao/hipotese/desconhecido nao promovem; fato sim")
+
+# Teste 12: importacao preserva TODOS os campos e eventos
+core.exportar_json(JSON)
+if os.path.exists(BANCO2):
+    os.remove(BANCO2)
+core3 = MemoryCore.importar_json(JSON, BANCO2)
+assert core3.listar() == core.listar()
+for r in core.listar():
+    assert core3.historico(r["id"]) == core.historico(r["id"])
+assert core3.obter(rf["id"])["fonte_ref"] == "docs.python.org"
+core3.fechar()
+print("Teste 12 OK: importacao preservou campos, procedencia e eventos")
+
+# Teste 13: falha transacional sem alteracoes parciais
+# JSON valido na estrutura, mas com evento apontando pra registro inexistente
+dados = _json.load(open(JSON, encoding="utf-8"))
+dados["eventos"].append({"id": 99999, "registro_id": 88888, "tipo": "x",
+                         "detalhe": "", "ator": "ia",
+                         "criado_em": "2026-12-28T00:00:00+00:00"})
+_json.dump(dados, open("teste_falho.json", "w", encoding="utf-8"))
+if os.path.exists("teste_falho.db"):
+    os.remove("teste_falho.db")
+try:
+    MemoryCore.importar_json("teste_falho.json", "teste_falho.db")
+    raise AssertionError("importacao deveria falhar")
+except sqlite3.IntegrityError:
+    pass
+core_falho = MemoryCore("teste_falho.db")
+assert core_falho.listar() == []  # nada parcial ficou
+core_falho.fechar()
+print("Teste 13 OK: falha transacional sem dados parciais")
+
+# Teste 14: JSON invalido e versao incompativel sao recusados
+open("teste_invalido.json", "w").write("{isso nao e json")
+try:
+    MemoryCore.importar_json("teste_invalido.json", "teste_x.db")
+    raise AssertionError("JSON invalido deveria falhar")
+except _json.JSONDecodeError:
+    pass
+_json.dump({"versao": "memory-core-9.9", "registros": [], "eventos": []},
+           open("teste_versao.json", "w"))
+try:
+    MemoryCore.importar_json("teste_versao.json", "teste_x.db")
+    raise AssertionError("versao incompativel deveria falhar")
+except ValueError:
+    pass
+for arq in ("teste_falho.json", "teste_falho.db", "teste_invalido.json",
+            "teste_versao.json", "teste_x.db"):
+    if os.path.exists(arq):
+        os.remove(arq)
+print("Teste 14 OK: JSON invalido e versao incompativel recusados")
+
+print(f"\n{ok}/5 principais + 2 extras + 4 revisao + 5 revisao estatica"
+      " aprovados. Memory Core 0.1 estabilizado!")
 core.fechar()
 core2.fechar()

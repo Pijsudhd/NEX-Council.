@@ -12,6 +12,18 @@ Regras centrais (desenhadas por Hiro + GPT + Milo):
 Banco principal: SQLite (transacoes com rollback automatico).
 Exportacao/importacao: JSON legivel, com todos os campos e historico.
 Compativel com Python no Android (so biblioteca padrao).
+
+LIMITACAO DE AUTORIZACAO (conhecida e aceita nesta versao):
+os parametros ator="hiro" e origem="hiro" sao DECLARACOES de quem chama,
+nao autenticacao real. Qualquer codigo com acesso ao modulo pode declarar
+ser o Hiro. A arquitetura ja isola essas verificacoes num ponto so
+(_exigir_hiro) para uma camada de autorizacao futura (ex.: o app Android
+confirmar identidade antes de chamar aprovar/descartar) substituir a
+declaracao por prova, sem mudar as regras de negocio.
+
+VIGENCIA: campo existe (ativa/substituida/em_conflito/temporaria), mas as
+operacoes completas de substituicao, temporariedade e conflito ficam para
+o modulo de deteccao de conflitos. Nesta versao, vigencia nasce 'ativa'.
 """
 
 import json
@@ -23,6 +35,12 @@ CATEGORIAS = {"fato", "preferencia", "decisao", "opiniao", "hipotese", "desconhe
 ORIGENS = {"hiro", "ia", "fonte_externa", "conselho"}
 ESTADOS = {"proposto", "oficial", "descartado"}
 VIGENCIAS = {"ativa", "substituida", "em_conflito", "temporaria"}
+# Promocao por categoria: so estas podem virar 'oficial' via aprovar().
+# Opiniao/hipotese/desconhecido nunca viram oficial por aprovacao:
+# opiniao continua opiniao, hipotese precisa virar fato com evidencia
+# (novo registro), desconhecido precisa ser classificado antes.
+CATEGORIAS_PROMOVIVEIS = {"preferencia", "decisao", "fato"}
+VERSAO_FORMATO = "memory-core-0.1"
 
 
 def _agora():
@@ -58,9 +76,20 @@ class MemoryCore:
                     estado TEXT NOT NULL DEFAULT 'proposto',
                     vigencia TEXT NOT NULL DEFAULT 'ativa',
                     base_promocao TEXT,
+                    confianca REAL,
+                    fonte_ref TEXT,
+                    evidencias TEXT NOT NULL DEFAULT '[]',
                     criado_em TEXT NOT NULL,
                     atualizado_em TEXT NOT NULL
                 )""")
+            # Migracao leve pra bancos criados antes dos campos de procedencia
+            colunas = {r[1] for r in self.conn.execute(
+                "PRAGMA table_info(registros)").fetchall()}
+            for nome, tipo in (("confianca", "REAL"), ("fonte_ref", "TEXT"),
+                               ("evidencias", "TEXT NOT NULL DEFAULT '[]'")):
+                if nome not in colunas:
+                    self.conn.execute(
+                        f"ALTER TABLE registros ADD COLUMN {nome} {tipo}")
             self.conn.execute("""
                 CREATE TABLE IF NOT EXISTS eventos (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,11 +122,21 @@ class MemoryCore:
             (registro_id, tipo, detalhe, ator, _agora()))
 
     # ---------- criar ----------
-    def criar(self, texto, categoria, origem, escopo="geral", contexto=""):
+    @staticmethod
+    def _exigir_hiro(ator, acao):
+        """Ponto unico de autorizacao (hoje: declaracao; futuro: prova)."""
+        if ator != "hiro":
+            raise PermissionError(f"so o Hiro pode {acao}")
+
+    def criar(self, texto, categoria, origem, escopo="geral", contexto="",
+              confianca=None, fonte_ref=None, evidencias=None):
         """Cria um registro. IA sempre nasce 'proposto'.
-        Hiro dizendo uma preferencia/decisao nasce 'oficial' (autoridade dele).
-        Repeticao da mesma afirmacao pela mesma origem nao cria duplicata
-        nem promove: devolve o registro existente."""
+        Hiro dizendo uma preferencia/decisao nova nasce 'oficial'.
+        EXCECAO (duas etapas): retorno apos descarte nasce 'proposto'
+        mesmo vindo do Hiro, esperando confirmacao explicita via aprovar().
+        Repeticao nao cria duplicata nem promove: devolve o existente.
+        confianca (0..1), fonte_ref e evidencias (lista) sao procedencia,
+        especialmente pra fatos externos."""
         if categoria not in CATEGORIAS:
             raise ValueError(f"categoria invalida: {categoria}")
         if origem not in ORIGENS:
@@ -143,18 +182,23 @@ class MemoryCore:
 
         estado = "proposto"
         base = None
-        if origem == "hiro" and categoria in {"preferencia", "decisao"}:
+        if (origem == "hiro" and categoria in {"preferencia", "decisao"}
+                and not descartado):
             estado = "oficial"
             base = "declarado pelo Hiro"
+        # Retorno apos descarte: nasce proposto (duas etapas), mesmo do Hiro.
 
         agora = _agora()
         with self.conn:  # transacional: registro + evento juntos ou nada
             cur = self.conn.execute(
                 "INSERT INTO registros (texto, chave, categoria, origem, escopo,"
-                " contexto, estado, vigencia, base_promocao, criado_em, atualizado_em)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'ativa', ?, ?, ?)",
+                " contexto, estado, vigencia, base_promocao, confianca,"
+                " fonte_ref, evidencias, criado_em, atualizado_em)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'ativa', ?, ?, ?, ?, ?, ?)",
                 (texto, chave, categoria, origem, escopo, contexto,
-                 estado, base, agora, agora))
+                 estado, base, confianca, fonte_ref,
+                 json.dumps(evidencias or [], ensure_ascii=False),
+                 agora, agora))
             rid = cur.lastrowid
             self._evento(rid, "criado", origem, f"estado inicial: {estado}")
             if descartado:
@@ -164,13 +208,20 @@ class MemoryCore:
 
     # ---------- aprovar / descartar (so o Hiro) ----------
     def aprovar(self, registro_id, ator="hiro"):
-        if ator != "hiro":
-            raise PermissionError("so o Hiro aprova propostas")
+        self._exigir_hiro(ator, "aprovar propostas")
         reg = self.obter(registro_id)
         if reg is None:
             raise ValueError("registro nao existe")
         if reg["estado"] == "oficial":
             return reg
+        if reg["categoria"] not in CATEGORIAS_PROMOVIVEIS:
+            with self.conn:
+                self._evento(registro_id, "promocao_categoria_recusada", ator,
+                             f"categoria '{reg['categoria']}' nao vira oficial")
+            raise ValueError(
+                f"categoria '{reg['categoria']}' nao pode ser promovida a"
+                " oficial; opiniao continua opiniao, hipotese precisa de"
+                " evidencia virando fato, desconhecido precisa classificar")
         if reg["estado"] == "descartado":
             # Descartado nao aprova direto: so volta se o Hiro
             # reintroduzir o assunto (retorno voluntario).
@@ -189,8 +240,7 @@ class MemoryCore:
         return self.obter(registro_id)
 
     def descartar(self, registro_id, ator="hiro"):
-        if ator != "hiro":
-            raise PermissionError("so o Hiro descarta propostas")
+        self._exigir_hiro(ator, "descartar propostas")
         reg = self.obter(registro_id)
         if reg is None:
             raise ValueError("registro nao existe")
@@ -227,7 +277,7 @@ class MemoryCore:
     # ---------- exportar / importar JSON ----------
     def exportar_json(self, caminho):
         dados = {
-            "versao": "memory-core-0.1",
+            "versao": VERSAO_FORMATO,
             "exportado_em": _agora(),
             "registros": self.listar(),
             "eventos": [dict(r) for r in self.conn.execute(
@@ -237,27 +287,64 @@ class MemoryCore:
             json.dump(dados, f, ensure_ascii=False, indent=2)
         return caminho
 
+    @staticmethod
+    def _validar_importacao(dados):
+        if not isinstance(dados, dict):
+            raise ValueError("arquivo invalido: esperado objeto JSON")
+        if dados.get("versao") != VERSAO_FORMATO:
+            raise ValueError(
+                f"versao incompativel: {dados.get('versao')!r}"
+                f" (esperado {VERSAO_FORMATO!r})")
+        for chave in ("registros", "eventos"):
+            if not isinstance(dados.get(chave), list):
+                raise ValueError(f"estrutura invalida: '{chave}' deve ser lista")
+        campos_reg = {"id", "texto", "chave", "categoria", "origem", "escopo",
+                      "contexto", "estado", "vigencia", "base_promocao",
+                      "criado_em", "atualizado_em"}
+        for r in dados["registros"]:
+            if not isinstance(r, dict) or not campos_reg.issubset(r):
+                raise ValueError("estrutura invalida: registro sem campos")
+            if r["categoria"] not in CATEGORIAS or r["origem"] not in ORIGENS \
+                    or r["estado"] not in ESTADOS:
+                raise ValueError("estrutura invalida: valor fora do dominio")
+        campos_ev = {"id", "registro_id", "tipo", "detalhe", "ator", "criado_em"}
+        for e in dados["eventos"]:
+            if not isinstance(e, dict) or not campos_ev.issubset(e):
+                raise ValueError("estrutura invalida: evento sem campos")
+
     @classmethod
     def importar_json(cls, caminho_json, caminho_banco):
-        """Reconstroi a memoria inteira (registros + historico) num banco novo."""
+        """Reconstroi a memoria inteira num banco novo.
+        Valida versao/estrutura ANTES de abrir o banco; em falha,
+        fecha a conexao e nao deixa dados parciais (transacao unica)."""
         with open(caminho_json, encoding="utf-8") as f:
-            dados = json.load(f)
+            dados = json.load(f)  # JSON invalido levanta aqui, sem banco
+        cls._validar_importacao(dados)
         core = cls(caminho_banco)
-        with core.conn:  # tudo ou nada
-            for r in dados["registros"]:
-                core.conn.execute(
-                    "INSERT INTO registros (id, texto, chave, categoria, origem,"
-                    " escopo, contexto, estado, vigencia, base_promocao,"
-                    " criado_em, atualizado_em) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (r["id"], r["texto"], r["chave"], r["categoria"], r["origem"],
-                     r["escopo"], r["contexto"], r["estado"], r["vigencia"],
-                     r["base_promocao"], r["criado_em"], r["atualizado_em"]))
-            for e in dados["eventos"]:
-                core.conn.execute(
-                    "INSERT INTO eventos (id, registro_id, tipo, detalhe, ator,"
-                    " criado_em) VALUES (?,?,?,?,?,?)",
-                    (e["id"], e["registro_id"], e["tipo"], e["detalhe"],
-                     e["ator"], e["criado_em"]))
+        try:
+            with core.conn:  # tudo ou nada
+                for r in dados["registros"]:
+                    core.conn.execute(
+                        "INSERT INTO registros (id, texto, chave, categoria,"
+                        " origem, escopo, contexto, estado, vigencia,"
+                        " base_promocao, confianca, fonte_ref, evidencias,"
+                        " criado_em, atualizado_em)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (r["id"], r["texto"], r["chave"], r["categoria"],
+                         r["origem"], r["escopo"], r["contexto"], r["estado"],
+                         r["vigencia"], r["base_promocao"],
+                         r.get("confianca"), r.get("fonte_ref"),
+                         r.get("evidencias", "[]"),
+                         r["criado_em"], r["atualizado_em"]))
+                for e in dados["eventos"]:
+                    core.conn.execute(
+                        "INSERT INTO eventos (id, registro_id, tipo, detalhe,"
+                        " ator, criado_em) VALUES (?,?,?,?,?,?)",
+                        (e["id"], e["registro_id"], e["tipo"], e["detalhe"],
+                         e["ator"], e["criado_em"]))
+        except Exception:
+            core.fechar()  # nao deixa conexao aberta nem importacao parcial
+            raise
         return core
 
     def fechar(self):
